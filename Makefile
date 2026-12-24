@@ -1,0 +1,70 @@
+# make         four clock ratios with Icarus Verilog
+# make cdc     same, with random per-bit skew on the clock crossings
+# make reset   resets at random times during traffic
+# make mutant  removes the gray coding and checks that "cdc" catches it
+# make sva     all of the above traffic with the SystemVerilog assertions (Verilator 5+)
+# make check   everything
+# make wave    short run that writes wave.vcd for GTKWave
+
+RATIOS = 5_7 7_5 11_3 3_11
+B      = build
+IV     = iverilog -g2005
+VL     = verilator --binary --assert --timing -Wno-fatal -Wno-TIMESCALEMOD -Wno-WIDTHEXPAND
+wh     = $(word 1,$(subst _, ,$*))
+rh     = $(word 2,$(subst _, ,$*))
+# run a simulation, show its output, fail unless it printed PASS
+run    = > $@.log 2>&1; cat $@.log; grep -q '^PASS' $@.log && ! grep -q 'Assertion failed' $@.log
+
+.PHONY: all cdc reset mutant sva check wave clean
+.SECONDARY:
+
+all:    $(RATIOS:%=run-basic-%)
+cdc:    $(RATIOS:%=run-cdc-%)
+reset:  $(RATIOS:%=run-reset-%)
+sva:    $(RATIOS:%=run-sva-%) $(RATIOS:%=run-svareset-%)
+check:  all cdc reset mutant sva
+
+$(B):
+	@mkdir -p $@
+
+run-basic-%: | $(B)
+	@$(IV) -P tb_async_fifo.WH=$(wh) -P tb_async_fifo.RH=$(rh) -o $(B)/basic_$* tb_async_fifo.v async_fifo.v
+	@vvp -n $(B)/basic_$* $(subst $@,$(B)/$@,$(run))
+
+run-cdc-%: | $(B)
+	@$(IV) -DCDC_SIM -P tb_async_fifo.WH=$(wh) -P tb_async_fifo.RH=$(rh) -o $(B)/cdc_$* tb_async_fifo.v async_fifo.v
+	@vvp -n $(B)/cdc_$* $(subst $@,$(B)/$@,$(run))
+
+run-reset-%: | $(B)
+	@$(IV) -DCDC_SIM -P tb_reset.WH=$(wh) -P tb_reset.RH=$(rh) -o $(B)/reset_$* tb_reset.v async_fifo_common_rst.v async_fifo.v
+	@vvp -n $(B)/reset_$* $(subst $@,$(B)/$@,$(run))
+
+run-sva-%: | $(B)
+	@$(VL) -GWH=$(wh) -GRH=$(rh) --Mdir $(B)/sva_$* --top-module tb_async_fifo \
+	  tb_async_fifo.v async_fifo.v async_fifo_sva.sv > $(B)/sva_$*.build.log 2>&1 || (cat $(B)/sva_$*.build.log; false)
+	@$(B)/sva_$*/Vtb_async_fifo $(subst $@,$(B)/$@,$(run))
+
+run-svareset-%: | $(B)
+	@$(VL) -DCDC_SIM -GWH=$(wh) -GRH=$(rh) --Mdir $(B)/svareset_$* --top-module tb_reset \
+	  tb_reset.v async_fifo_common_rst.v async_fifo.v async_fifo_sva.sv > $(B)/svareset_$*.build.log 2>&1 || (cat $(B)/svareset_$*.build.log; false)
+	@$(B)/svareset_$*/Vtb_reset $(subst $@,$(B)/$@,$(run))
+
+# Same FIFO with plain binary pointers (and the matching full test). It must fail.
+MR = -P tb_async_fifo.WH=11 -P tb_async_fifo.RH=3
+mutant: | $(B)
+	@sed -e 's/(wbin_next >> 1) ^ wbin_next/wbin_next/' -e 's/(rbin_next >> 1) ^ rbin_next/rbin_next/' \
+	  -e 's/{~wq2_rptr\[ADDR_WIDTH:ADDR_WIDTH-1\], wq2_rptr\[ADDR_WIDTH-2:0\]}/{~wq2_rptr[ADDR_WIDTH], wq2_rptr[ADDR_WIDTH-1:0]}/' \
+	  async_fifo.v > $(B)/binary_ptr.v
+	@test `diff async_fifo.v $(B)/binary_ptr.v | grep -c '^>'` -eq 3
+	@$(IV) $(MR) -o $(B)/mut_plain tb_async_fifo.v $(B)/binary_ptr.v
+	@$(IV) $(MR) -DCDC_SIM -o $(B)/mut_cdc tb_async_fifo.v $(B)/binary_ptr.v
+	@echo "binary pointers, ordinary simulation: `vvp -n $(B)/mut_plain | grep -E '^(PASS|FAIL)'`"
+	@vvp -n $(B)/mut_cdc > $(B)/mut_cdc.log; echo "binary pointers, CDC_SIM:             `grep -E '^(PASS|FAIL)' $(B)/mut_cdc.log`"
+	@grep -q '^FAIL' $(B)/mut_cdc.log && echo "mutant caught: OK"
+
+wave: | $(B)
+	$(IV) -P tb_async_fifo.CYCLES=200 -o $(B)/wave tb_async_fifo.v async_fifo.v
+	vvp -n $(B)/wave +dump
+
+clean:
+	rm -rf $(B) wave.vcd
