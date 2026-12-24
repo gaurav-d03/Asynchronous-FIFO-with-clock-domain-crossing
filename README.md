@@ -2,7 +2,7 @@
 
 Parameterized dual-clock FIFO in Verilog-2005. Gray-coded pointers and 2-FF synchronizers carry the read and write pointers between two independent clock domains. A self-checking randomized testbench verifies it across four clock ratios.
 
-Built by Gaurav Dhameliya and [Pinak Lathiya](https://github.com/PinakLathiya/Asynchronous-FIFO-with-clock-domain-crossing).
+Built by Gaurav Dhameliya.
 
 ## Architecture
 
