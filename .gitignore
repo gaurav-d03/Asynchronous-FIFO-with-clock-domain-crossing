@@ -1,2 +1,4 @@
 build/
 wave.vcd
+formal/sby.log
+formal/async_fifo_*/

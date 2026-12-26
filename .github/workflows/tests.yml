@@ -1,0 +1,33 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install simulators
+        run: sudo apt-get update && sudo apt-get install -y iverilog verilator
+      - name: Run every simulation test
+        run: make check
+
+  formal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Yosys, Z3 and SymbiYosys
+        run: |
+          sudo apt-get update && sudo apt-get install -y yosys z3 python3-click
+          git clone --depth 1 --branch yosys-0.33 https://github.com/YosysHQ/sby /tmp/sby
+          sudo make -C /tmp/sby install
+      - name: Prove the FIFO correct
+        run: make formal

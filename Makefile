@@ -5,7 +5,8 @@
 # make badsize checks that unsupported sizes are refused at compile time
 # make mutant  removes the gray coding and checks that "cdc" catches it
 # make sva     all of the above traffic with the SystemVerilog assertions (Verilator 5+)
-# make check   everything
+# make check   everything above
+# make formal  mathematical proof with SymbiYosys (needs yosys, sby and z3)
 # make wave    short run that writes wave.vcd for GTKWave
 
 RATIOS = 5_7 7_5 11_3 3_11
@@ -19,7 +20,7 @@ rh     = $(word 2,$(subst _, ,$*))
 # run a simulation, show its output, fail unless it printed PASS
 run    = > $@.log 2>&1; cat $@.log; grep -q '^PASS' $@.log && ! grep -q 'Assertion failed' $@.log
 
-.PHONY: all cdc reset sizes badsize mutant sva check wave clean
+.PHONY: all cdc reset sizes badsize mutant sva check formal wave clean
 .SECONDARY:
 
 all:    $(RATIOS:%=run-basic-%)
@@ -88,9 +89,12 @@ mutant: | $(B)
 	@vvp -n $(B)/mut_cdc > $(B)/mut_cdc.log; echo "binary pointers, CDC_SIM:             `grep -E '^(PASS|FAIL)' $(B)/mut_cdc.log`"
 	@grep -q '^FAIL' $(B)/mut_cdc.log && echo "mutant caught: OK"
 
+formal:
+	@cd formal && sby -f async_fifo.sby > sby.log 2>&1; s=$$?; grep -E 'DONE|failed assertion|unreached|ERROR' sby.log; exit $$s
+
 wave: | $(B)
 	$(IV) -P tb_async_fifo.CYCLES=200 -o $(B)/wave tb_async_fifo.v async_fifo.v
 	vvp -n $(B)/wave +dump
 
 clean:
-	rm -rf $(B) wave.vcd
+	rm -rf $(B) wave.vcd formal/sby.log formal/async_fifo_*/

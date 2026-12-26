@@ -1,0 +1,42 @@
+# sby -f async_fifo.sby            run every task
+# sby -f async_fifo.sby prove_d16  run one
+#
+# prove_d4/d8/d16  the FIFO at depth 4, 8 and 16
+# prove_rst        the shared-reset wrapper
+# cover_*          the interesting situations can really happen
+
+[tasks]
+prove_d4  prove fifo d4
+prove_d8  prove fifo
+prove_d16 prove fifo
+prove_rst prove rst
+cover_d4  cover fifo d4
+cover_rst cover rst
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 60
+multiclock on
+
+[engines]
+smtbmc --unroll z3
+
+[script]
+read -formal async_fifo.v async_fifo_common_rst.v
+fifo: read -formal async_fifo_formal.sv
+rst: read -formal async_fifo_common_rst_formal.sv
+d4:        hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 2 -chparam DATA_WIDTH 4
+prove_d8:  hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 3 -chparam DATA_WIDTH 8
+prove_d16: hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 4 -chparam DATA_WIDTH 8
+rst:       hierarchy -top async_fifo_common_rst_formal
+proc
+flatten
+prep
+
+[files]
+../async_fifo.v
+../async_fifo_common_rst.v
+async_fifo_formal.sv
+async_fifo_common_rst_formal.sv

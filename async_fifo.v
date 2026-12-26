@@ -114,6 +114,11 @@ module fifo_mem #(
     assign rdata = mem[raddr];
     always @(posedge wclk)
         if (wen) mem[waddr] <= wdata;
+`ifdef FORMAL
+    // lets the proof in formal/ watch the word at one arbitrary address
+    (* anyconst *) reg [ADDR_WIDTH-1:0] f_addr;
+    wire [DATA_WIDTH-1:0] f_word = mem[f_addr];
+`endif
 endmodule
 
 

@@ -1,5 +1,7 @@
 # Asynchronous-FIFO-with-clock-domain-crossing
 
+[![tests](https://github.com/gaurav-d03/Asynchronous-FIFO-with-clock-domain-crossing/actions/workflows/tests.yml/badge.svg)](https://github.com/gaurav-d03/Asynchronous-FIFO-with-clock-domain-crossing/actions/workflows/tests.yml)
+
 Parameterized dual-clock FIFO in Verilog-2005. Gray-coded pointers and 2-FF synchronizers carry the read and write pointers between two independent clock domains. A self-checking randomized testbench verifies it across four clock ratios.
 
 Built by Gaurav Dhameliya.
@@ -62,7 +64,9 @@ Unsupported sizes stop the build with an error that names the parameter, for exa
 | `tb_async_fifo.v` | Self-checking randomized testbench (scoreboard, overflow and underflow checks) |
 | `tb_reset.v` | Self-checking test that resets the FIFO at random times during traffic |
 | `async_fifo_sva.sv` | SystemVerilog assertions and cover points (bound onto the DUT) |
-| `Makefile` | Runs every test (Icarus Verilog and Verilator) |
+| `formal/` | Formal proof of the FIFO and the reset wrapper (SymbiYosys) |
+| `Makefile` | Runs every test and the formal proof |
+| `.github/workflows/tests.yml` | Runs all of it on GitHub for every push |
 
 ## Verification
 
@@ -124,6 +128,19 @@ The traffic and reset tests also run at seven other sizes, each at all four cloc
 
 This catches bugs the default size hides. For example, hard-coding the synchronizers to 5 bits passes every test at depth 16 and fails at depths 32, 256 and 1024. `make badsize` checks that unsupported sizes are refused.
 
+### Formal proof (`make formal`)
+
+Simulation checks the cases it happens to try. The proof in `formal/` covers every case: the solver chooses the clocks (any frequency, phase or irregular pattern), the reset timing, the requests and the data. It works by induction, so it holds for runs of any length. Proven at depths 4, 8 and 16:
+
+- the FIFO never holds more words than its depth,
+- `wfull` is always high when it is full, and `rempty` whenever it is empty,
+- every word comes out unchanged and in order (shown for one arbitrary word, which covers them all),
+- each gray pointer changes by at most one bit at a time.
+
+The FIFO proof assumes both sides enter reset together. A second proof shows that `async_fifo_common_rst` guarantees this for any reset input, and that nothing is written or read during reset. Cover checks confirm that full, drained and reset-while-holding-data are all reachable, so the proofs are not passing on an idle design.
+
+Not covered by the proof: metastability inside the first synchronizer flop and routing skew. The 2-FF synchronizers, the timing constraints and `make cdc` address those.
+
 ### Clock domain crossing analysis
 
 Vivado `report_cdc` on the implemented design (xc7a12ticsg325-1L):
@@ -161,6 +178,7 @@ make badsize  # checks that unsupported sizes are refused
 make mutant   # checks that the tests catch a FIFO without gray coding
 make sva      # runs the assertions
 make check    # everything above
+make formal   # formal proof (needs Yosys, SymbiYosys and Z3)
 make wave     # short run that writes wave.vcd for GTKWave
 ```
 
@@ -180,5 +198,4 @@ verilator --binary --assert --timing -Wno-fatal async_fifo.v async_fifo_sva.sv t
 ## Possible extensions
 
 - Registered read output (block RAM friendly) and almost-full / almost-empty flags
-- Formal proof of pointer and flag invariants with SymbiYosys
 - Randomized clock ratios
