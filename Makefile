@@ -1,12 +1,16 @@
 # make         four clock ratios with Icarus Verilog
 # make cdc     same, with random per-bit skew on the clock crossings
 # make reset   resets at random times during traffic
+# make sizes   seven other FIFO sizes at all four clock ratios, traffic and reset tests
+# make badsize checks that unsupported sizes are refused at compile time
 # make mutant  removes the gray coding and checks that "cdc" catches it
 # make sva     all of the above traffic with the SystemVerilog assertions (Verilator 5+)
 # make check   everything
 # make wave    short run that writes wave.vcd for GTKWave
 
 RATIOS = 5_7 7_5 11_3 3_11
+# DATA_WIDTH_ADDR_WIDTH: 1-bit data, smallest depth (4), 32/64/128-bit data, depths up to 1024
+SIZES  = 1_4 8_2 32_2 8_3 64_5 16_8 128_10
 B      = build
 IV     = iverilog -g2005
 VL     = verilator --binary --assert --timing -Wno-fatal -Wno-TIMESCALEMOD -Wno-WIDTHEXPAND
@@ -15,14 +19,15 @@ rh     = $(word 2,$(subst _, ,$*))
 # run a simulation, show its output, fail unless it printed PASS
 run    = > $@.log 2>&1; cat $@.log; grep -q '^PASS' $@.log && ! grep -q 'Assertion failed' $@.log
 
-.PHONY: all cdc reset mutant sva check wave clean
+.PHONY: all cdc reset sizes badsize mutant sva check wave clean
 .SECONDARY:
 
 all:    $(RATIOS:%=run-basic-%)
 cdc:    $(RATIOS:%=run-cdc-%)
 reset:  $(RATIOS:%=run-reset-%)
 sva:    $(RATIOS:%=run-sva-%) $(RATIOS:%=run-svareset-%)
-check:  all cdc reset mutant sva
+check:  all cdc reset sizes badsize mutant sva
+sizes:  $(foreach s,$(SIZES),$(RATIOS:%=run-size-$(s)_%))
 
 $(B):
 	@mkdir -p $@
@@ -38,6 +43,27 @@ run-cdc-%: | $(B)
 run-reset-%: | $(B)
 	@$(IV) -DCDC_SIM -P tb_reset.WH=$(wh) -P tb_reset.RH=$(rh) -o $(B)/reset_$* tb_reset.v async_fifo_common_rst.v async_fifo.v
 	@vvp -n $(B)/reset_$* $(subst $@,$(B)/$@,$(run))
+
+# run-size-<DATA_WIDTH>_<ADDR_WIDTH>_<WH>_<RH>: one summary line per run
+f      = $(word $(1),$(subst _, ,$*))
+run-size-%: | $(B)
+	@$(IV) -DCDC_SIM -P tb_async_fifo.DW=$(call f,1) -P tb_async_fifo.AW=$(call f,2) -P tb_async_fifo.WH=$(call f,3) -P tb_async_fifo.RH=$(call f,4) \
+	  -o $(B)/size_$* tb_async_fifo.v async_fifo.v
+	@$(IV) -DCDC_SIM -P tb_reset.DW=$(call f,1) -P tb_reset.AW=$(call f,2) -P tb_reset.WH=$(call f,3) -P tb_reset.RH=$(call f,4) \
+	  -o $(B)/sizerst_$* tb_reset.v async_fifo_common_rst.v async_fifo.v
+	@vvp -n $(B)/size_$*    > $(B)/size_$*.log
+	@vvp -n $(B)/sizerst_$* > $(B)/sizerst_$*.log
+	@for t in size sizerst; do l=$(B)/$${t}_$*.log; \
+	  echo "`grep -E '^(PASS|FAIL)' $$l` `grep ' test: ' $$l`:`grep -E 'errors=[0-9]+$$' $$l`"; \
+	  grep -q '^PASS' $$l || { grep ERROR $$l | head -5; exit 1; }; done
+
+# each of these must fail to compile, with the message naming the parameter
+badsize: | $(B)
+	@for a in AW=1:ADDR_WIDTH AW=0:ADDR_WIDTH DW=0:DATA_WIDTH; do p=$${a%%:*}; \
+	  if $(IV) -P tb_async_fifo.$$p -o $(B)/bad tb_async_fifo.v async_fifo.v > $(B)/bad.log 2>&1; \
+	  then echo "FAIL: $$p was accepted"; exit 1; fi; \
+	  grep -q "ERROR_async_fifo_$${a##*:}" $(B)/bad.log || { cat $(B)/bad.log; exit 1; }; \
+	  echo "$$p refused: `grep -o 'ERROR_async_fifo_[A-Z_a-z0-9]*' $(B)/bad.log | head -1`"; done
 
 run-sva-%: | $(B)
 	@$(VL) -GWH=$(wh) -GRH=$(rh) --Mdir $(B)/sva_$* --top-module tb_async_fifo \

@@ -36,7 +36,8 @@ module tb_reset;
     integer wprob = 60, rprob = 50;
     always @(posedge wclk) begin
         winc  <= (($random & 32'h7fffffff) % 100) < wprob;
-        wdata <= $random;
+        if (DW <= 32) wdata <= $random;
+        else          wdata <= {$random, $random, $random, $random};   // up to 128 bits
     end
     always @(posedge rclk) rinc <= (($random & 32'h7fffffff) % 100) < rprob;
 
@@ -63,7 +64,7 @@ module tb_reset;
     end
 
     initial begin
-        $display("reset test: wclk=%0d ns rclk=%0d ns, %0d resets", 2*WH, 2*RH, RESETS);
+        $display("reset test: DW=%0d DEPTH=%0d wclk=%0d ns rclk=%0d ns, %0d resets", DW, DEPTH, 2*WH, 2*RH, RESETS);
         #50.5 rst_n = 1;
         for (i = 0; i < RESETS; i = i + 1) begin
             rprob = (i % 2) ? 90 : 20;                       // alternate nearly empty / nearly full
@@ -78,7 +79,7 @@ module tb_reset;
         end
         // drain and confirm everything written since the last reset comes out
         #500 wprob = 0; rprob = 100;
-        repeat (200) @(posedge rclk);
+        repeat (DEPTH + 200) @(posedge rclk);
         repeat (20)  @(posedge wclk);
         if (rd_cnt !== wr_cnt || !rempty || wfull) begin
             errors = errors + 1;

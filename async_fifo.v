@@ -28,6 +28,19 @@ module async_fifo #(
     output wire [DATA_WIDTH-1:0] rdata,
     output wire                  rempty
 );
+    // Stop the build on sizes the design cannot support. Verilog-2005 has no elaboration-time
+    // $error, so an invalid size instantiates a module that does not exist and whose name
+    // explains the problem. (The full test inverts the top two pointer bits, so it needs
+    // ADDR_WIDTH >= 2.)
+    generate
+        if (ADDR_WIDTH < 2) begin : g_bad_addr_width
+            ERROR_async_fifo_ADDR_WIDTH_must_be_at_least_2 stop ();
+        end
+        if (DATA_WIDTH < 1) begin : g_bad_data_width
+            ERROR_async_fifo_DATA_WIDTH_must_be_at_least_1 stop ();
+        end
+    endgenerate
+
     wire [ADDR_WIDTH-1:0] waddr, raddr;
     wire [ADDR_WIDTH:0]   wptr, rptr;          // gray
     wire [ADDR_WIDTH:0]   wq2_rptr, rq2_wptr;  // synchronized gray

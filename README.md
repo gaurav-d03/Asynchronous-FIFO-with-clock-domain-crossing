@@ -37,7 +37,9 @@ Built by Gaurav Dhameliya.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `DATA_WIDTH` | 8 | Width of each word |
-| `ADDR_WIDTH` | 4 | Depth = 2^ADDR_WIDTH (16 words) |
+| `ADDR_WIDTH` | 4 | Depth = 2^ADDR_WIDTH (16 words). Minimum 2 |
+
+Unsupported sizes stop the build with an error that names the parameter, for example `ERROR_async_fifo_ADDR_WIDTH_must_be_at_least_2`.
 
 ### Ports
 
@@ -112,6 +114,16 @@ Ordinary simulation moves every bit of a pointer at the same instant, so it cann
 
 500 resets per clock ratio, 1 to 60 ns long, at random times while both sides are active, with skew enabled. The FIFO empties at once and no word is lost, repeated or stale afterwards: 0 errors at all four ratios.
 
+### Other sizes (`make sizes`)
+
+The traffic and reset tests also run at seven other sizes, each at all four clock ratios with skew enabled (56 runs, 0 errors):
+
+| Data width | 1 | 8 | 32 | 8 | 64 | 16 | 128 |
+|---|---|---|---|---|---|---|---|
+| Depth | 16 | 4 | 4 | 8 | 32 | 256 | 1024 |
+
+This catches bugs the default size hides. For example, hard-coding the synchronizers to 5 bits passes every test at depth 16 and fails at depths 32, 256 and 1024. `make badsize` checks that unsupported sizes are refused.
+
 ### Clock domain crossing analysis
 
 Vivado `report_cdc` on the implemented design (xc7a12ticsg325-1L):
@@ -144,6 +156,8 @@ and it covers the first full and first empty. It needs a SystemVerilog simulator
 make          # four clock ratios, prints PASS or FAIL for each
 make cdc      # same, with random skew on the clock crossings
 make reset    # resets at random times during traffic
+make sizes    # seven other FIFO sizes at all four clock ratios
+make badsize  # checks that unsupported sizes are refused
 make mutant   # checks that the tests catch a FIFO without gray coding
 make sva      # runs the assertions
 make check    # everything above

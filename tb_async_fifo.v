@@ -3,8 +3,8 @@
 // randomized traffic in several phases, full/empty hit counters.
 // Override clock ratio with: -P tb_async_fifo.WH=<half-period> -P tb_async_fifo.RH=<half-period>
 module tb_async_fifo;
-    parameter DW     = 8;
-    parameter AW     = 4;
+    parameter DW     = 8;      // 1 to 128
+    parameter AW     = 4;      // 2 to 10 (scoreboard holds 1024 words)
     parameter WH     = 5;      // wclk half period (ns)
     parameter RH     = 7;      // rclk half period (ns)
     parameter CYCLES = 20000;  // wclk cycles per phase
@@ -35,7 +35,8 @@ module tb_async_fifo;
 
     always @(posedge wclk) if (wrst_n) begin
         winc  <= (($random & 32'h7fffffff) % 100) < wprob;
-        wdata <= $random;
+        if (DW <= 32) wdata <= $random;
+        else          wdata <= {$random, $random, $random, $random};   // up to 128 bits
     end
     always @(posedge rclk) if (rrst_n)
         rinc  <= (($random & 32'h7fffffff) % 100) < rprob;
@@ -106,7 +107,7 @@ module tb_async_fifo;
 
         // drain
         wprob = 0; rprob = 100;
-        repeat (200) @(posedge rclk);
+        repeat (DEPTH + 200) @(posedge rclk);
         repeat (20)  @(posedge wclk);
 
         if (rd_cnt !== wr_cnt) begin
