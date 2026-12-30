@@ -9,7 +9,9 @@
 
 module async_fifo_formal #(
     parameter DATA_WIDTH = 4,
-    parameter ADDR_WIDTH = 2
+    parameter ADDR_WIDTH = 2,
+    parameter ALMOST_FULL_SPACE  = 1,
+    parameter ALMOST_EMPTY_WORDS = 1
 ) (
     input wire                  wclk, wrst_n, winc,
     input wire [DATA_WIDTH-1:0] wdata,
@@ -18,10 +20,14 @@ module async_fifo_formal #(
     localparam            PW    = ADDR_WIDTH + 1;       // pointer width
     localparam [PW-1:0]   DEPTH = 1 << ADDR_WIDTH;
 
-    wire                  wfull, rempty;
+    wire                  wfull, rempty, walmost_full, ralmost_empty;
     wire [DATA_WIDTH-1:0] rdata;
 
-    async_fifo #(.DATA_WIDTH(DATA_WIDTH), .ADDR_WIDTH(ADDR_WIDTH)) dut (
+    async_fifo #(
+        .DATA_WIDTH(DATA_WIDTH), .ADDR_WIDTH(ADDR_WIDTH),
+        .ALMOST_FULL_SPACE(ALMOST_FULL_SPACE), .ALMOST_EMPTY_WORDS(ALMOST_EMPTY_WORDS)
+    ) dut (
+        .walmost_full(walmost_full), .ralmost_empty(ralmost_empty),
         .wclk(wclk), .wrst_n(wrst_n), .winc(winc), .wdata(wdata), .wfull(wfull),
         .rclk(rclk), .rrst_n(rrst_n), .rinc(rinc), .rdata(rdata), .rempty(rempty));
 
@@ -86,6 +92,8 @@ module async_fifo_formal #(
         p_no_overflow:   assert (level <= DEPTH);
         p_full:          assert (level != DEPTH || wfull);      // full is never missed
         p_empty:         assert (level != 0     || rempty);     // empty is never missed
+        p_almost_full:   assert (level < DEPTH - ALMOST_FULL_SPACE || walmost_full);  // never a late warning
+        p_almost_empty:  assert (level > ALMOST_EMPTY_WORDS || ralmost_empty);
         p_data_in_order: assert (!(f_stored && taken == f_index && !rempty) || rdata == f_data);
     end
 
@@ -109,6 +117,8 @@ module async_fifo_formal #(
         i_r2w:  assert (level <= t1_lag && t1_lag <= t2_lag && t2_lag <= DEPTH); // writer's view of reads
         i_full:  assert (wfull  || t2_lag != DEPTH);
         i_empty: assert (rempty || s2 != taken);
+        i_afull:  assert (walmost_full  || t2_lag < DEPTH - ALMOST_FULL_SPACE);
+        i_aempty: assert (ralmost_empty || level - s2_lag > ALMOST_EMPTY_WORDS);
         i_mem:   assert (!f_stored || \dut.u_mem.f_word == f_data);
     end
 
@@ -122,6 +132,7 @@ module async_fifo_formal #(
     always @(*) if (wrst_n && rrst_n) begin
         c_reset_midway:  cover (lost_data && level == DEPTH);  // reset while holding data, then refilled
         c_full:          cover (level == DEPTH && wfull);
+        c_no_warnings:   cover (was_full && !walmost_full && !ralmost_empty);
         c_drained:       cover (was_full && level == 0 && rempty);
         c_full_is_late:  cover (was_full && wfull && level < DEPTH);
         c_word_read:     cover (was_full && f_stored && taken == f_index && !rempty && rdata == {DATA_WIDTH{1'b1}});

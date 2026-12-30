@@ -5,8 +5,8 @@ module async_fifo_sva #(
     parameter DATA_WIDTH = 8,
     parameter ADDR_WIDTH = 4
 ) (
-    input logic                  wclk, wrst_n, winc, wfull,
-    input logic                  rclk, rrst_n, rinc, rempty,
+    input logic                  wclk, wrst_n, winc, wfull, walmost_full,
+    input logic                  rclk, rrst_n, rinc, rempty, ralmost_empty,
     input logic [ADDR_WIDTH:0]   wptr, rptr
 );
     // Gray-coded pointers change by at most one bit per clock (safe to synchronize)
@@ -21,9 +21,13 @@ module async_fifo_sva #(
     a_no_rd_when_empty: assert property (@(posedge rclk) disable iff (!rrst_n)
         rempty |=> $stable(rptr));
 
+    // The early warnings are always up by the time the FIFO is full or empty
+    a_almost_full:  assert property (@(posedge wclk) disable iff (!wrst_n) wfull  |-> walmost_full);
+    a_almost_empty: assert property (@(posedge rclk) disable iff (!rrst_n) rempty |-> ralmost_empty);
+
     // Reset state
-    a_wrst: assert property (@(posedge wclk) !wrst_n |=> (wptr == '0 && !wfull));
-    a_rrst: assert property (@(posedge rclk) !rrst_n |=> (rptr == '0 && rempty));
+    a_wrst: assert property (@(posedge wclk) !wrst_n |=> (wptr == '0 && !wfull && !walmost_full));
+    a_rrst: assert property (@(posedge rclk) !rrst_n |=> (rptr == '0 && rempty && ralmost_empty));
 
     // Cover: flags actually get hit
     c_full:  cover property (@(posedge wclk) disable iff (!wrst_n) $rose(wfull));

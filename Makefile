@@ -1,7 +1,7 @@
 # make         four clock ratios with Icarus Verilog
 # make cdc     same, with random per-bit skew on the clock crossings
 # make reset   resets at random times during traffic
-# make sizes   seven other FIFO sizes at all four clock ratios, traffic and reset tests
+# make sizes   seven other FIFO sizes and warning thresholds at all four clock ratios, traffic and reset tests
 # make badsize checks that unsupported sizes are refused at compile time
 # make mutant  removes the gray coding and checks that "cdc" catches it
 # make sva     all of the above traffic with the SystemVerilog assertions (Verilator 5+)
@@ -10,8 +10,9 @@
 # make wave    short run that writes wave.vcd for GTKWave
 
 RATIOS = 5_7 7_5 11_3 3_11
-# DATA_WIDTH_ADDR_WIDTH: 1-bit data, smallest depth (4), 32/64/128-bit data, depths up to 1024
-SIZES  = 1_4 8_2 32_2 8_3 64_5 16_8 128_10
+# DATA_WIDTH_ADDR_WIDTH_ALMOST_FULL_SPACE_ALMOST_EMPTY_WORDS: 1 to 128-bit data, depths 4 to 1024,
+# thresholds from 1 up to the largest allowed (depth - 1)
+SIZES  = 1_4_1_1 8_2_3_3 32_2_1_2 8_3_4_3 64_5_8_4 16_8_32_255 128_10_1023_100
 B      = build
 IV     = iverilog -g2005
 VL     = verilator --binary --assert --timing -Wno-fatal -Wno-TIMESCALEMOD -Wno-WIDTHEXPAND
@@ -45,12 +46,12 @@ run-reset-%: | $(B)
 	@$(IV) -DCDC_SIM -P tb_reset.WH=$(wh) -P tb_reset.RH=$(rh) -o $(B)/reset_$* tb_reset.v async_fifo_common_rst.v async_fifo.v
 	@vvp -n $(B)/reset_$* $(subst $@,$(B)/$@,$(run))
 
-# run-size-<DATA_WIDTH>_<ADDR_WIDTH>_<WH>_<RH>: one summary line per run
+# run-size-<one of SIZES>_<WH>_<RH>: one summary line per run
 f      = $(word $(1),$(subst _, ,$*))
 run-size-%: | $(B)
-	@$(IV) -DCDC_SIM -P tb_async_fifo.DW=$(call f,1) -P tb_async_fifo.AW=$(call f,2) -P tb_async_fifo.WH=$(call f,3) -P tb_async_fifo.RH=$(call f,4) \
+	@$(IV) -DCDC_SIM -P tb_async_fifo.DW=$(call f,1) -P tb_async_fifo.AW=$(call f,2) -P tb_async_fifo.AF=$(call f,3) -P tb_async_fifo.AE=$(call f,4) -P tb_async_fifo.WH=$(call f,5) -P tb_async_fifo.RH=$(call f,6) \
 	  -o $(B)/size_$* tb_async_fifo.v async_fifo.v
-	@$(IV) -DCDC_SIM -P tb_reset.DW=$(call f,1) -P tb_reset.AW=$(call f,2) -P tb_reset.WH=$(call f,3) -P tb_reset.RH=$(call f,4) \
+	@$(IV) -DCDC_SIM -P tb_reset.DW=$(call f,1) -P tb_reset.AW=$(call f,2) -P tb_reset.AF=$(call f,3) -P tb_reset.AE=$(call f,4) -P tb_reset.WH=$(call f,5) -P tb_reset.RH=$(call f,6) \
 	  -o $(B)/sizerst_$* tb_reset.v async_fifo_common_rst.v async_fifo.v
 	@vvp -n $(B)/size_$*    > $(B)/size_$*.log
 	@vvp -n $(B)/sizerst_$* > $(B)/sizerst_$*.log
@@ -60,7 +61,7 @@ run-size-%: | $(B)
 
 # each of these must fail to compile, with the message naming the parameter
 badsize: | $(B)
-	@for a in AW=1:ADDR_WIDTH AW=0:ADDR_WIDTH DW=0:DATA_WIDTH; do p=$${a%%:*}; \
+	@for a in AW=1:ADDR_WIDTH AW=0:ADDR_WIDTH DW=0:DATA_WIDTH AF=0:ALMOST_FULL AF=16:ALMOST_FULL AE=0:ALMOST_EMPTY AE=16:ALMOST_EMPTY; do p=$${a%%:*}; \
 	  if $(IV) -P tb_async_fifo.$$p -o $(B)/bad tb_async_fifo.v async_fifo.v > $(B)/bad.log 2>&1; \
 	  then echo "FAIL: $$p was accepted"; exit 1; fi; \
 	  grep -q "ERROR_async_fifo_$${a##*:}" $(B)/bad.log || { cat $(B)/bad.log; exit 1; }; \
@@ -76,13 +77,14 @@ run-svareset-%: | $(B)
 	  tb_reset.v async_fifo_common_rst.v async_fifo.v async_fifo_sva.sv > $(B)/svareset_$*.build.log 2>&1 || (cat $(B)/svareset_$*.build.log; false)
 	@$(B)/svareset_$*/Vtb_reset $(subst $@,$(B)/$@,$(run))
 
-# Same FIFO with plain binary pointers (and the matching full test). It must fail.
+# Same FIFO with plain binary pointers (and matching full and almost-full/empty logic). It must fail.
 MR = -P tb_async_fifo.WH=11 -P tb_async_fifo.RH=3
 mutant: | $(B)
 	@sed -e 's/(wbin_next >> 1) ^ wbin_next/wbin_next/' -e 's/(rbin_next >> 1) ^ rbin_next/rbin_next/' \
 	  -e 's/{~wq2_rptr\[ADDR_WIDTH:ADDR_WIDTH-1\], wq2_rptr\[ADDR_WIDTH-2:0\]}/{~wq2_rptr[ADDR_WIDTH], wq2_rptr[ADDR_WIDTH-1:0]}/' \
+	  -e 's/bin\[i\] = ^(gray >> i)/bin[i] = gray[i]/' \
 	  async_fifo.v > $(B)/binary_ptr.v
-	@test `diff async_fifo.v $(B)/binary_ptr.v | grep -c '^>'` -eq 3
+	@test `diff async_fifo.v $(B)/binary_ptr.v | grep -c '^>'` -eq 4
 	@$(IV) $(MR) -o $(B)/mut_plain tb_async_fifo.v $(B)/binary_ptr.v
 	@$(IV) $(MR) -DCDC_SIM -o $(B)/mut_cdc tb_async_fifo.v $(B)/binary_ptr.v
 	@echo "binary pointers, ordinary simulation: `vvp -n $(B)/mut_plain | grep -E '^(PASS|FAIL)'`"

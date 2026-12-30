@@ -26,10 +26,14 @@ Built by Gaurav Dhameliya.
 - **Empty:** the next gray read pointer equals the synchronized write pointer.
 - Both flags are registered and conservative: they assert on time and deassert a few cycles late. `wfull` may still be high just after space is freed, but it is never low when the FIFO is full (and likewise for `rempty`), so the FIFO cannot overflow or underflow.
 - Only gray-coded pointers cross between domains, so at most one bit changes per sample.
+- **Almost full / almost empty:** each side converts the synchronized gray pointer back to binary and subtracts to get the fill level. The flags follow the same rule: never late to warn, a few cycles late to clear. While `walmost_full` is low, at least `ALMOST_FULL_SPACE + 1` more writes are guaranteed to fit, so a writer that needs a few cycles to stop can stop in time.
 - `wrst_n` and `rrst_n` must be asserted together. Resetting one side alone puts the pointers out of step and corrupts the data. `async_fifo_common_rst` takes a single reset and handles this safely.
 - Read data is combinational from the memory (first-word fall-through): `rdata` is valid whenever `rempty == 0`.
 
 ## Schematic
+
+Generated before `walmost_full` and `ralmost_empty` were added.
+
 <img width="1883" height="931" alt="image" src="https://github.com/user-attachments/assets/dbd1c095-dd25-4631-a488-4a0f1d37998e" />
 
 
@@ -40,8 +44,10 @@ Built by Gaurav Dhameliya.
 |---|---|---|
 | `DATA_WIDTH` | 8 | Width of each word |
 | `ADDR_WIDTH` | 4 | Depth = 2^ADDR_WIDTH (16 words). Minimum 2 |
+| `ALMOST_FULL_SPACE` | 2 | `walmost_full` is high when at most this many slots are free (1 to depth - 1) |
+| `ALMOST_EMPTY_WORDS` | 2 | `ralmost_empty` is high when at most this many words are left (1 to depth - 1) |
 
-Unsupported sizes stop the build with an error that names the parameter, for example `ERROR_async_fifo_ADDR_WIDTH_must_be_at_least_2`.
+Unsupported values stop the build with an error that names the parameter, for example `ERROR_async_fifo_ADDR_WIDTH_must_be_at_least_2`.
 
 ### Ports
 
@@ -50,15 +56,19 @@ Unsupported sizes stop the build with an error that names the parameter, for exa
 | `wclk`, `wrst_n` | in | write | Write clock, active-low async reset |
 | `winc`, `wdata` | in | write | Write request and data |
 | `wfull` | out | write | FIFO full |
+| `walmost_full` | out | write | Early warning that the FIFO is nearly full |
 | `rclk`, `rrst_n` | in | read | Read clock, active-low async reset |
 | `rinc` | in | read | Read request |
 | `rdata`, `rempty` | out | read | Read data and FIFO empty |
+| `ralmost_empty` | out | read | Early warning that the FIFO is nearly empty |
+
+The two early-warning outputs can be left unconnected; synthesis then removes their logic.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `async_fifo.v` | RTL: top, `sync_2ff`, `fifo_mem`, `wptr_full`, `rptr_empty` |
+| `async_fifo.v` | RTL: top, `sync_2ff`, `fifo_mem`, `gray2bin`, `wptr_full`, `rptr_empty` |
 | `async_fifo_common_rst.v` | Wrapper with one shared reset, released synchronously in each domain |
 | `async_fifo.xdc` | Vivado timing constraints for the clock crossings |
 | `tb_async_fifo.v` | Self-checking randomized testbench (scoreboard, overflow and underflow checks) |
@@ -81,14 +91,15 @@ The testbench drives random write and read traffic in six phases per run, each p
 | bursty-fill | 100% | 5% |
 | bursty-drain | 5% | 100% |
 
-After the last phase the testbench drains the FIFO and runs the final checks.
+After the last phase the testbench drains the FIFO and runs the final checks. It then fills the FIFO one word at a time and empties it again, checking all four flags exactly at every level.
 
 **Checks**
 - Every word read matches the scoreboard in order (data integrity and ordering).
 - A write is never accepted while the FIFO is truly full (no overflow).
 - A read is never accepted while the FIFO is truly empty (no underflow).
 - Total reads equal total writes after the drain, `rempty` is high and `wfull` is low.
-- Full and empty are both actually hit during the run.
+- `walmost_full` and `ralmost_empty` are never late, and switch at exactly the configured thresholds in the level-by-level test.
+- Full, empty and both early warnings are all actually hit during the run.
 
 The read clock starts 3 ns after the write clock, so the edges are never aligned.
 
@@ -101,7 +112,7 @@ The read clock starts 3 ns after the write clock, so the edges are never aligned
 | 11 ns | 3 ns | 53275 | 53275 | 4869 | 33940 | 0 |
 | 3 ns | 11 ns | 14500 | 14500 | 9235 | 1342 | 0 |
 
-**Total: 139,786 words written and read with 0 errors.** Every run printed `PASS`. Icarus Verilog gives the same results to within one count.
+**Total: 139,786 words written and read with 0 errors.** Every run printed `PASS`. Icarus Verilog gives the same results to within one count. (Counts are for the six random phases; the level-by-level test comes after them.)
 
 ### Clock-crossing stress test (`make cdc`)
 
@@ -125,8 +136,10 @@ The traffic and reset tests also run at seven other sizes, each at all four cloc
 | Data width | 1 | 8 | 32 | 8 | 64 | 16 | 128 |
 |---|---|---|---|---|---|---|---|
 | Depth | 16 | 4 | 4 | 8 | 32 | 256 | 1024 |
+| `ALMOST_FULL_SPACE` | 1 | 3 | 1 | 4 | 8 | 32 | 1023 |
+| `ALMOST_EMPTY_WORDS` | 1 | 3 | 2 | 3 | 4 | 255 | 100 |
 
-This catches bugs the default size hides. For example, hard-coding the synchronizers to 5 bits passes every test at depth 16 and fails at depths 32, 256 and 1024. `make badsize` checks that unsupported sizes are refused.
+This catches bugs the default size hides. For example, hard-coding the synchronizers to 5 bits passes every test at depth 16 and fails at depths 32, 256 and 1024. `make badsize` checks that unsupported sizes and thresholds are refused.
 
 ### Formal proof (`make formal`)
 
@@ -134,6 +147,7 @@ Simulation checks the cases it happens to try. The proof in `formal/` covers eve
 
 - the FIFO never holds more words than its depth,
 - `wfull` is always high when it is full, and `rempty` whenever it is empty,
+- `walmost_full` and `ralmost_empty` are never late, for the thresholds tested (a different pair at each depth),
 - every word comes out unchanged and in order (shown for one arbitrary word, which covers them all),
 - each gray pointer changes by at most one bit at a time.
 
@@ -161,7 +175,8 @@ All ten pointer-bit crossings are recognized as 2-FF synchronizers. This report 
 `async_fifo_sva.sv` checks that:
 - the gray pointers change by at most one bit per clock,
 - pointers hold still when a write is blocked by full or a read is blocked by empty,
-- reset state is correct (pointers zero, `wfull` low, `rempty` high),
+- `walmost_full` is high whenever `wfull` is, and `ralmost_empty` whenever `rempty` is,
+- reset state is correct (pointers zero, `wfull` and `walmost_full` low, `rempty` and `ralmost_empty` high),
 
 and it covers the first full and first empty. It needs a SystemVerilog simulator (Vivado xsim, Questa, or Verilator). Results (Verilator 5.020): no assertion failed at any of the four clock ratios, in both the random-traffic and the reset tests.
 
@@ -173,8 +188,8 @@ and it covers the first full and first empty. It needs a SystemVerilog simulator
 make          # four clock ratios, prints PASS or FAIL for each
 make cdc      # same, with random skew on the clock crossings
 make reset    # resets at random times during traffic
-make sizes    # seven other FIFO sizes at all four clock ratios
-make badsize  # checks that unsupported sizes are refused
+make sizes    # seven other FIFO sizes and thresholds at all four clock ratios
+make badsize  # checks that unsupported sizes and thresholds are refused
 make mutant   # checks that the tests catch a FIFO without gray coding
 make sva      # runs the assertions
 make check    # everything above
@@ -197,5 +212,5 @@ verilator --binary --assert --timing -Wno-fatal async_fifo.v async_fifo_sva.sv t
 
 ## Possible extensions
 
-- Registered read output (block RAM friendly) and almost-full / almost-empty flags
+- Registered read output (block RAM friendly)
 - Randomized clock ratios

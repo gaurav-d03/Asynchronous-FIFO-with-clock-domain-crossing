@@ -4,6 +4,8 @@
 //  - rdata is combinational from the memory: valid whenever rempty == 0 (first-word fall-through)
 //  - wfull / rempty are conservative: they assert on time and deassert a few cycles late, so
 //    wfull may be high when space has just been freed, but is never low when the FIFO is full
+//  - walmost_full / ralmost_empty warn early, with adjustable thresholds, and follow the same
+//    rule: never late to warn, a few cycles late to clear
 //  - wrst_n and rrst_n must be asserted together. async_fifo_common_rst.v does this for you.
 //  - Define CDC_SIM (simulation only) to add random per-bit skew to the crossings
 
@@ -12,8 +14,10 @@
 `endif
 
 module async_fifo #(
-    parameter DATA_WIDTH = 8,
-    parameter ADDR_WIDTH = 4
+    parameter DATA_WIDTH         = 8,
+    parameter ADDR_WIDTH         = 4,
+    parameter ALMOST_FULL_SPACE  = 2,   // walmost_full  is high when at most this many slots are free
+    parameter ALMOST_EMPTY_WORDS = 2    // ralmost_empty is high when at most this many words are left
 ) (
     // write domain
     input  wire                  wclk,
@@ -21,12 +25,14 @@ module async_fifo #(
     input  wire                  winc,
     input  wire [DATA_WIDTH-1:0] wdata,
     output wire                  wfull,
+    output wire                  walmost_full,
     // read domain
     input  wire                  rclk,
     input  wire                  rrst_n,
     input  wire                  rinc,
     output wire [DATA_WIDTH-1:0] rdata,
-    output wire                  rempty
+    output wire                  rempty,
+    output wire                  ralmost_empty
 );
     // Stop the build on sizes the design cannot support. Verilog-2005 has no elaboration-time
     // $error, so an invalid size instantiates a module that does not exist and whose name
@@ -38,6 +44,12 @@ module async_fifo #(
         end
         if (DATA_WIDTH < 1) begin : g_bad_data_width
             ERROR_async_fifo_DATA_WIDTH_must_be_at_least_1 stop ();
+        end
+        if (ALMOST_FULL_SPACE < 1 || ALMOST_FULL_SPACE >= (1 << ADDR_WIDTH)) begin : g_bad_almost_full
+            ERROR_async_fifo_ALMOST_FULL_SPACE_must_be_1_to_depth_minus_1 stop ();
+        end
+        if (ALMOST_EMPTY_WORDS < 1 || ALMOST_EMPTY_WORDS >= (1 << ADDR_WIDTH)) begin : g_bad_almost_empty
+            ERROR_async_fifo_ALMOST_EMPTY_WORDS_must_be_1_to_depth_minus_1 stop ();
         end
     endgenerate
 
@@ -55,13 +67,13 @@ module async_fifo #(
         .wclk(wclk), .wen(winc & ~wfull), .waddr(waddr), .wdata(wdata),
         .raddr(raddr), .rdata(rdata));
 
-    wptr_full #(.ADDR_WIDTH(ADDR_WIDTH)) u_wptr_full (
+    wptr_full #(.ADDR_WIDTH(ADDR_WIDTH), .ALMOST_FULL_SPACE(ALMOST_FULL_SPACE)) u_wptr_full (
         .wclk(wclk), .wrst_n(wrst_n), .winc(winc), .wq2_rptr(wq2_rptr),
-        .wfull(wfull), .waddr(waddr), .wptr(wptr));
+        .wfull(wfull), .walmost_full(walmost_full), .waddr(waddr), .wptr(wptr));
 
-    rptr_empty #(.ADDR_WIDTH(ADDR_WIDTH)) u_rptr_empty (
+    rptr_empty #(.ADDR_WIDTH(ADDR_WIDTH), .ALMOST_EMPTY_WORDS(ALMOST_EMPTY_WORDS)) u_rptr_empty (
         .rclk(rclk), .rrst_n(rrst_n), .rinc(rinc), .rq2_wptr(rq2_wptr),
-        .rempty(rempty), .raddr(raddr), .rptr(rptr));
+        .rempty(rempty), .ralmost_empty(ralmost_empty), .raddr(raddr), .rptr(rptr));
 endmodule
 
 
@@ -122,13 +134,29 @@ module fifo_mem #(
 endmodule
 
 
-// Write pointer + full flag (write domain)
-module wptr_full #(parameter ADDR_WIDTH = 4) (
+// Gray to binary
+module gray2bin #(parameter WIDTH = 5) (
+    input  wire [WIDTH-1:0] gray,
+    output wire [WIDTH-1:0] bin
+);
+    genvar i;
+    generate for (i = 0; i < WIDTH; i = i + 1) begin : g_bit
+        assign bin[i] = ^(gray >> i);
+    end endgenerate
+endmodule
+
+
+// Write pointer + full and almost-full flags (write domain)
+module wptr_full #(
+    parameter ADDR_WIDTH        = 4,
+    parameter ALMOST_FULL_SPACE = 2
+) (
     input  wire                  wclk,
     input  wire                  wrst_n,
     input  wire                  winc,
     input  wire [ADDR_WIDTH:0]   wq2_rptr,
     output reg                   wfull,
+    output reg                   walmost_full,
     output wire [ADDR_WIDTH-1:0] waddr,
     output reg  [ADDR_WIDTH:0]   wptr
 );
@@ -140,6 +168,13 @@ module wptr_full #(parameter ADDR_WIDTH = 4) (
     wire wfull_val = (wgray_next ==
                      {~wq2_rptr[ADDR_WIDTH:ADDR_WIDTH-1], wq2_rptr[ADDR_WIDTH-2:0]});
 
+    // almost full: words in use after this cycle, as far as the write side knows. The synced read
+    // pointer can only be old, so this never underestimates.
+    wire [ADDR_WIDTH:0] wq2_rbin;
+    gray2bin #(.WIDTH(ADDR_WIDTH+1)) u_g2b (.gray(wq2_rptr), .bin(wq2_rbin));
+    wire [ADDR_WIDTH:0] wused_next = wbin_next - wq2_rbin;
+    wire walmost_full_val = (wused_next >= (1 << ADDR_WIDTH) - ALMOST_FULL_SPACE);
+
     assign waddr = wbin[ADDR_WIDTH-1:0];
 
     always @(posedge wclk or negedge wrst_n)
@@ -147,18 +182,22 @@ module wptr_full #(parameter ADDR_WIDTH = 4) (
         else         {wbin, wptr} <= {wbin_next, wgray_next};
 
     always @(posedge wclk or negedge wrst_n)
-        if (!wrst_n) wfull <= 1'b0;
-        else         wfull <= wfull_val;
+        if (!wrst_n) {wfull, walmost_full} <= 2'b00;
+        else         {wfull, walmost_full} <= {wfull_val, walmost_full_val};
 endmodule
 
 
-// Read pointer + empty flag (read domain)
-module rptr_empty #(parameter ADDR_WIDTH = 4) (
+// Read pointer + empty and almost-empty flags (read domain)
+module rptr_empty #(
+    parameter ADDR_WIDTH         = 4,
+    parameter ALMOST_EMPTY_WORDS = 2
+) (
     input  wire                  rclk,
     input  wire                  rrst_n,
     input  wire                  rinc,
     input  wire [ADDR_WIDTH:0]   rq2_wptr,
     output reg                   rempty,
+    output reg                   ralmost_empty,
     output wire [ADDR_WIDTH-1:0] raddr,
     output reg  [ADDR_WIDTH:0]   rptr
 );
@@ -169,6 +208,13 @@ module rptr_empty #(parameter ADDR_WIDTH = 4) (
     // empty: next gray read ptr equals synced write ptr
     wire rempty_val = (rgray_next == rq2_wptr);
 
+    // almost empty: words left after this cycle, as far as the read side knows. The synced write
+    // pointer can only be old, so this never overestimates.
+    wire [ADDR_WIDTH:0] rq2_wbin;
+    gray2bin #(.WIDTH(ADDR_WIDTH+1)) u_g2b (.gray(rq2_wptr), .bin(rq2_wbin));
+    wire [ADDR_WIDTH:0] rleft_next = rq2_wbin - rbin_next;
+    wire ralmost_empty_val = (rleft_next <= ALMOST_EMPTY_WORDS);
+
     assign raddr = rbin[ADDR_WIDTH-1:0];
 
     always @(posedge rclk or negedge rrst_n)
@@ -176,6 +222,6 @@ module rptr_empty #(parameter ADDR_WIDTH = 4) (
         else         {rbin, rptr} <= {rbin_next, rgray_next};
 
     always @(posedge rclk or negedge rrst_n)
-        if (!rrst_n) rempty <= 1'b1;
-        else         rempty <= rempty_val;
+        if (!rrst_n) {rempty, ralmost_empty} <= 2'b11;
+        else         {rempty, ralmost_empty} <= {rempty_val, ralmost_empty_val};
 endmodule

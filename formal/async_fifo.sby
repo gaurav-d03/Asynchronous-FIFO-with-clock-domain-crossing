@@ -27,9 +27,9 @@ smtbmc --unroll z3
 read -formal async_fifo.v async_fifo_common_rst.v
 fifo: read -formal async_fifo_formal.sv
 rst: read -formal async_fifo_common_rst_formal.sv
-d4:        hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 2 -chparam DATA_WIDTH 4
-prove_d8:  hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 3 -chparam DATA_WIDTH 8
-prove_d16: hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 4 -chparam DATA_WIDTH 8
+d4:        hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 2 -chparam DATA_WIDTH 4 -chparam ALMOST_FULL_SPACE 1 -chparam ALMOST_EMPTY_WORDS 1
+prove_d8:  hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 3 -chparam DATA_WIDTH 8 -chparam ALMOST_FULL_SPACE 2 -chparam ALMOST_EMPTY_WORDS 7
+prove_d16: hierarchy -top async_fifo_formal -chparam ADDR_WIDTH 4 -chparam DATA_WIDTH 8 -chparam ALMOST_FULL_SPACE 6 -chparam ALMOST_EMPTY_WORDS 3
 rst:       hierarchy -top async_fifo_common_rst_formal
 proc
 flatten

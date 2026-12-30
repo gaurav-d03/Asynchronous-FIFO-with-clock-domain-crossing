@@ -5,10 +5,11 @@ module async_fifo_common_rst_formal (
     input wire       rst_n, wclk, winc, rclk, rinc,
     input wire [3:0] wdata
 );
-    wire       wfull, rempty;
+    wire       wfull, rempty, walmost_full, ralmost_empty;
     wire [3:0] rdata;
 
     async_fifo_common_rst #(.DATA_WIDTH(4), .ADDR_WIDTH(2)) dut (
+        .walmost_full(walmost_full), .ralmost_empty(ralmost_empty),
         .rst_n(rst_n), .wclk(wclk), .winc(winc), .wdata(wdata), .wfull(wfull),
         .rclk(rclk), .rinc(rinc), .rdata(rdata), .rempty(rempty));
 
@@ -31,6 +32,8 @@ module async_fifo_common_rst_formal (
         p_reset_now: assert (rst_n || (!\dut.wrst_n && !\dut.rrst_n ));
         p_blocked_w: assert (\dut.wrst_n || wfull);     // no write is accepted during reset
         p_blocked_r: assert (\dut.rrst_n || rempty);    // no read is accepted during reset
+        p_warn_w:    assert (\dut.wrst_n || walmost_full);
+        p_warn_r:    assert (\dut.rrst_n || ralmost_empty);
         c_released:  cover (\dut.wrst_n && \dut.rrst_n && !wfull);
     end
 endmodule
